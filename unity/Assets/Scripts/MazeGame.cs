@@ -117,8 +117,14 @@ namespace MazeSolver
                 Fail("Backend returned an illegal destination; Unity rejected it. Reset to start a new run.");
                 yield break;
             }
-            Status = Board.AtGoal ? "Goal reached. Final outcome recorded!" :
-                "Turn " + turn + ": " + (string)previous["status"] + " at " + Board.Position + ". Ready for the next decision.";
+            Status = (string)previous["status"] switch
+            {
+                "goal_reached" => "Goal reached. Final outcome recorded!",
+                "fire_reset" => $"Turn {turn}: fire returned the agent to {Board.Position}. History retained.",
+                "teleported" => $"Turn {turn}: entered {destination} and teleported to {Board.Position}.",
+                "blocked" => $"Turn {turn}: {(string)previous["reason"]} blocked the move. Still at {Board.Position}.",
+                _ => $"Turn {turn}: moved to {Board.Position}. Ready for the next decision."
+            };
         }
 
         private bool CheckReply(HttpReply reply)
@@ -185,10 +191,10 @@ namespace MazeSolver
                 (Screen.height - 760 * scale) / 2), Quaternion.identity, Vector3.one * scale);
             Fill(new Rect(0, 0, 1160, 760), new Color(0.055f, 0.075f, 0.11f));
             GUI.Label(new Rect(28, 20, 820, 42), "LOCAL LLM / MAZE SOLVER", title);
-            GUI.Label(new Rect(30, 65, 1060, 28), "VERSION 0.3     10 x 10     llama3.2:3b     Unity validates every requested move", small);
+            GUI.Label(new Rect(30, 65, 1060, 28), "VERSION 0.5     15 x 15     llama3.2:3b", small);
             DrawBoard();
-            GUI.Label(new Rect(30, 671, 550, 30), "START (1,1)     GOAL (8,8)     AGENT = orange", small);
-            GUI.Label(new Rect(30, 703, 550, 26), "Spectator map. The model sees only adjacent tiles + history.", small);
+            GUI.Label(new Rect(30, 663, 550, 25), "S Start    G Goal    P Pit    F Fire    A/B Teleport pairs    Orange Agent", small);
+            GUI.Label(new Rect(30, 688, 550, 39), "Pits block movement. Fire returns the agent to the start and keeps its history.", small);
             Fill(new Rect(610, 108, 520, 620), new Color(0.085f, 0.11f, 0.16f));
             GUI.Label(new Rect(632, 123, 470, 30), "DECISION CONTROL", heading);
             bool enabled = GUI.enabled;
@@ -216,30 +222,37 @@ namespace MazeSolver
 
         private void DrawBoard()
         {
-            const float cell = 52;
+            const float cell = 34;
             for (int y = 0; y < MazeBoard.Size; ++y)
             {
-                GUI.Label(new Rect(15, 119 + (9 - y) * cell, 22, 30), y.ToString(), small);
+                float row = 112 + (MazeBoard.Size - 1 - y) * cell;
+                GUI.Label(new Rect(14, row + 7, 27, 24), y.ToString(), small);
                 for (int x = 0; x < MazeBoard.Size; ++x)
                 {
                     var p = new Vector2Int(x, y);
-                    var rect = new Rect(44 + x * cell, 112 + (9 - y) * cell, cell - 3, cell - 3);
-                    bool wall = MazeBoard.Tile(p) == "wall";
-                    Color color = wall ? new Color(0.19f, 0.24f, 0.31f) : new Color(0.11f, 0.15f, 0.21f);
-                    if (p == MazeBoard.Start) color = new Color(0.1f, 0.47f, 0.6f);
-                    if (p == MazeBoard.Goal) color = new Color(0.35f, 0.62f, 0.26f);
+                    var rect = new Rect(44 + x * cell, row, cell - 2, cell - 2);
+                    string tile = p == MazeBoard.Start ? "start" : MazeBoard.Tile(p);
+                    var (color, symbol) = tile switch
+                    {
+                        "wall" => (new Color(0.19f, 0.24f, 0.31f), ""),
+                        "start" => (new Color(0.1f, 0.47f, 0.6f), "S"),
+                        "goal" => (new Color(0.23f, 0.52f, 0.23f), "G"),
+                        "pit" => (new Color(0.03f, 0.06f, 0.10f), "P"),
+                        "fire" => (new Color(0.64f, 0.20f, 0.17f), "F"),
+                        "teleport" => (new Color(0.44f, 0.29f, 0.69f), MazeBoard.TeleportLabel(p)),
+                        _ => (new Color(0.11f, 0.15f, 0.21f), "")
+                    };
                     Fill(rect, color);
-                    if (p == MazeBoard.Start || p == MazeBoard.Goal)
-                        GUI.Label(rect, p == MazeBoard.Start ? "S" : "G", tileText);
+                    if (symbol.Length > 0) GUI.Label(rect, symbol, tileText);
                     if (p == Board.Position)
                     {
-                        var agent = new Rect(rect.x + 12, rect.y + 12, rect.width - 24, rect.height - 24);
+                        var agent = new Rect(rect.x + 8, rect.y + 8, rect.width - 16, rect.height - 16);
                         Fill(agent, new Color(1f, 0.65f, 0.24f));
                     }
                 }
             }
             for (int x = 0; x < MazeBoard.Size; ++x)
-                GUI.Label(new Rect(61 + x * cell, 636, 30, 25), x.ToString(), small);
+                GUI.Label(new Rect(48 + x * cell, 628, 30, 25), x.ToString(), small);
         }
 
         private static void Fill(Rect rect, Color color)
@@ -257,7 +270,7 @@ namespace MazeSolver
             heading = new GUIStyle(GUI.skin.label) { fontSize = 19, fontStyle = FontStyle.Bold };
             text = new GUIStyle(GUI.skin.label) { fontSize = 16, wordWrap = true };
             small = new GUIStyle(GUI.skin.label) { fontSize = 13, wordWrap = true };
-            tileText = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            tileText = new GUIStyle(GUI.skin.label) { fontSize = 17, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             button = new GUIStyle(GUI.skin.button) { fontSize = 16 };
             foreach (var style in new[] { title, heading, text, small, tileText }) style.normal.textColor = new Color(0.88f, 0.93f, 0.98f);
         }

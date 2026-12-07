@@ -3,6 +3,36 @@
 Implementation history for HEW2027 / IA12A-03 LLM Maze Solver.
 Entries distinguish implemented behavior, verification, and outstanding work.
 
+## [0.5 prototype - Unreleased] - 2026-12-08
+
+- Added a fixed 15 × 15 maze with impassable pits, fire tiles that return the
+  agent to the start, and bidirectional teleport pairs `A` and `B`. Pair `B`
+  connects `(7,11)` and `(8,10)`.
+- Added protocol support and example requests for effects. Fire and teleport
+  outcomes keep the session and record the actual landing coordinate. The
+  backend supports existing 10 × 10 clients and keeps teleport destinations
+  hidden from Llama until they are discovered by traversal.
+- Updated the board legend, outcome messages, and tests for the extended maze.
+  A live Unity and Ollama run used the teleport and reached the goal in 17 turns.
+  [Verification](docs/v05-verification.md)
+- Made untried pits, fire, and teleports appear as floor to Llama. Actual move
+  outcomes reveal each tile's effect and persist in that session's history.
+
+## [0.3 prototype - Unreleased] - 2026-11-24
+
+- Reworked Llama's prompt to identify unused and previously crossed passages
+  using Unity's actual outcomes. Each requested move still comes from Llama.
+- Extended the live Unity test to verify goal completion and acknowledgement.
+  Llama reached `(8,8)` in 18 turns. All 39 backend and 10 PlayMode tests passed.
+  [Verification and screenshot](docs/navigation-verification.md#2026-11-24-update)
+- Hid the fixed goal coordinate from Llama until it observes the goal as a
+  neighboring tile. All 40 backend tests passed, and the live model chose the
+  same 18 moves on the fixed maze fixture. [Comparison](docs/navigation-verification.md#discovering-the-goal-through-local-observations)
+- Enabled Llama to sample among multiple unused passages and recover after a
+  wall attempt when multiple walkable passages are available. All 44 backend
+  tests passed. Eight live model trials completed four distinct routes.
+  [Route trials](docs/navigation-verification.md#varying-the-route-at-junctions)
+
 ## [0.3 prototype - Unreleased] - 2026-10-27
 
 Today's work implements the Version 0.3 prototype scope. This entry does not

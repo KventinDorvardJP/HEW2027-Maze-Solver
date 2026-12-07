@@ -19,7 +19,8 @@ public sealed class MazeRulesTests
         var request = MazeProtocol.Observation("test", 0, board, null);
         Assert.AreEqual(JTokenType.Null, request["previous_outcome"].Type);
         Assert.AreEqual(4, ((JArray)request["nearby"]).Count);
-        Assert.AreEqual(7, request.Properties().Count());
+        Assert.AreEqual(8, request.Properties().Count());
+        Assert.AreEqual(15, (int)request["maze_size"]);
         Assert.IsNull(request["map"]);
     }
 
@@ -41,7 +42,7 @@ public sealed class MazeRulesTests
     [TestCase(1, 1, "not_adjacent")]
     [TestCase(1, 4, "not_adjacent")]
     [TestCase(-1, 1, "out_of_bounds")]
-    [TestCase(10, 1, "out_of_bounds")]
+    [TestCase(15, 1, "out_of_bounds")]
     [TestCase(int.MinValue, 1, "out_of_bounds")]
     public void IllegalDestinationDoesNotMove(int x, int y, string reason)
     {
@@ -59,13 +60,10 @@ public sealed class MazeRulesTests
         // route or automated move selector. Only the LLM supplies game moves.
         var board = new MazeBoard();
         var inputs = new[] {
-            new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2),
-            new Vector2Int(3,3), new Vector2Int(3,4), new Vector2Int(2,4),
-            new Vector2Int(1,4), new Vector2Int(1,5), new Vector2Int(1,6),
-            new Vector2Int(1,7), new Vector2Int(1,8), new Vector2Int(2,8),
-            new Vector2Int(3,8), new Vector2Int(3,7), new Vector2Int(3,6),
-            new Vector2Int(4,6), new Vector2Int(5,6), new Vector2Int(5,7),
-            new Vector2Int(5,8), new Vector2Int(6,8), new Vector2Int(7,8), new Vector2Int(8,8)
+            new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2), new Vector2Int(3,1),
+            new Vector2Int(4,1), new Vector2Int(5,1), new Vector2Int(5,2),
+            new Vector2Int(11,10), new Vector2Int(12,10), new Vector2Int(13,10),
+            new Vector2Int(13,11), new Vector2Int(13,12), MazeBoard.Goal
         };
         JObject outcome = null;
         foreach (var p in inputs)
@@ -75,6 +73,68 @@ public sealed class MazeRulesTests
         }
         Assert.IsTrue(board.AtGoal);
         Assert.AreEqual("goal_reached", (string)outcome["status"]);
+    }
+
+    [Test]
+    public void PitAndFireReportDifferentActualOutcomes()
+    {
+        var board = new MazeBoard();
+        board.Apply(new Vector2Int(1, 2));
+        board.Apply(new Vector2Int(2, 2));
+        var pit = board.Apply(new Vector2Int(2, 3));
+        Assert.AreEqual("blocked", (string)pit["status"]);
+        Assert.AreEqual("pit", (string)pit["reason"]);
+        Assert.IsFalse((bool)pit["success"]);
+        Assert.AreEqual(new Vector2Int(2, 2), board.Position);
+        board.Apply(new Vector2Int(3, 2));
+        var fire = board.Apply(new Vector2Int(4, 2));
+        Assert.AreEqual("fire_reset", (string)fire["status"]);
+        Assert.IsTrue((bool)fire["success"]);
+        Assert.IsTrue(JToken.DeepEquals(MazeBoard.Point(MazeBoard.Start), fire["position"]));
+    }
+
+    [Test]
+    public void TeleportTriggersOnlyOnEntryAndWorksInBothDirections()
+    {
+        var board = new MazeBoard();
+        foreach (var point in new[] { new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2),
+            new Vector2Int(3,1), new Vector2Int(4,1), new Vector2Int(5,1) })
+            Assert.IsTrue((bool)board.Apply(point)["success"]);
+        var entry = new Vector2Int(5, 2);
+        var landing = new Vector2Int(10, 10);
+        Assert.IsTrue(board.Observe().Any(tile => (string)tile["tile"] == "teleport" && tile["destination"] == null));
+        var outcome = board.Apply(entry);
+        Assert.AreEqual("teleported", (string)outcome["status"]);
+        Assert.IsTrue(JToken.DeepEquals(MazeBoard.Point(landing), outcome["position"]));
+        Assert.AreEqual(landing, board.Position);
+        Assert.AreEqual("moved", (string)board.Apply(new Vector2Int(11, 10))["status"]);
+        Assert.AreEqual("teleported", (string)board.Apply(landing)["status"]);
+        Assert.AreEqual(entry, board.Position);
+    }
+
+    [Test]
+    public void SecondTeleportPairWorksIndependentlyInBothDirections()
+    {
+        var board = new MazeBoard();
+        foreach (var point in new[] { new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2),
+            new Vector2Int(3,1), new Vector2Int(4,1), new Vector2Int(5,1), new Vector2Int(5,2),
+            new Vector2Int(9,10) })
+            Assert.IsTrue((bool)board.Apply(point)["success"]);
+
+        var first = new Vector2Int(7, 11);
+        var second = new Vector2Int(8, 10);
+        Assert.AreEqual("A", MazeBoard.TeleportLabel(new Vector2Int(10, 10)));
+        Assert.AreEqual("B", MazeBoard.TeleportLabel(first));
+        Assert.AreEqual("B", MazeBoard.TeleportLabel(second));
+        Assert.AreEqual("teleport", (string)board.Observe().Single(tile =>
+            (int)tile["x"] == second.x && (int)tile["y"] == second.y)["tile"]);
+        var outcome = board.Apply(second);
+        Assert.AreEqual("teleported", (string)outcome["status"]);
+        Assert.IsTrue(JToken.DeepEquals(MazeBoard.Point(first), outcome["position"]));
+        Assert.AreEqual(first, board.Position);
+        Assert.AreEqual("moved", (string)board.Apply(new Vector2Int(6, 11))["status"]);
+        Assert.AreEqual("teleported", (string)board.Apply(first)["status"]);
+        Assert.AreEqual(second, board.Position);
     }
 
     [Test]

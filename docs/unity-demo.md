@@ -1,4 +1,4 @@
-# Version 0.3 Unity demo
+# Version 0.5 Unity demo
 
 ## Start the demo
 
@@ -26,22 +26,35 @@
 
 - **Step:** request one real model decision, validate/apply it in Unity, and
   report the actual outcome to Python. Wait for acknowledgement before another
-  step. A wall request is logged as `blocked` and leaves the agent in place.
+  step. A wall or pit is logged as `blocked` and leaves the agent in place.
 - **Run:** repeat those turns, one at a time, with a short pause between them.
 - **Pause:** stop automatic turns after the current turn finishes. It does not
   discard an already requested decision or its outcome report.
 - **Reset:** abort the pending HTTP request where possible, immediately return
   to `(1,1)`, clear the visible log, and generate a new session ID. Responses
   from an old run cannot move the new agent.
-- **Goal:** reaching `(8,8)` reports `goal_reached` before ending the run.
+- **Goal:** reaching `(13,13)` reports `goal_reached` before ending the run.
+- **Fire (`F`):** entering fire returns the agent to `(1,1)` and reports
+  `fire_reset`. Turn numbers, exploration history, and logs continue.
+- **Linked teleports (`A` and `B`):** entering a tile moves the agent to the
+  other tile with the same letter and reports `teleported`. Pair `A` connects
+  `(5,2)` and `(10,10)`. Pair `B` connects `(7,11)` and `(8,10)`. The effect
+  triggers once per entry. Llama learns a pair after it uses it.
 - **Errors:** stop with visible feedback and no replacement move. Reset starts
   a new session. If an outcome report fails after an actual move, the agent
   stays at the position Unity already reached.
 
-Walls are gray, the start is blue, the goal is green, and the agent is orange.
-Coordinates use a bottom-left origin. The full map is a spectator view. Only
-the four neighboring tiles, positions, and previous outcomes go to Python.
-The LLM may repeatedly attempt a wall or fail to finish; no solver takes over.
+Walls are gray, pits are marked `P`, the start is blue, the goal is green,
+and the agent is orange. Fire is red and the linked teleports are purple.
+Coordinates use a bottom-left origin. The full map is a spectator view. Llama
+gets local observations and exploration history. It discovers the goal when
+it becomes a neighboring tile. Pits, fire, and teleports look like floor to
+Llama until it tries each tile and learns its effect from Unity's report.
+Python still receives the fixed goal coordinate
+to validate the run. When at least two unused passages are available and the
+goal is out of view, Llama samples a choice between those passages. It can also
+sample among multiple walkable passages to recover from a wall attempt. Fresh
+runs can take different routes, repeat a route, or get stuck.
 
 The visible log keeps the most recent 200 entries. Full per-session backend
 history is in memory until the backend restarts. Raw model replies appear in
@@ -76,14 +89,15 @@ requests three real decisions, applies them, and reports their actual outcomes.
 It requires movement to at least three distinct positions, so repeated blocked
 requests alone cannot pass. `MAZE_BACKEND_URL` can select an isolated test server;
 the regular game defaults to `http://127.0.0.1:8000`.
+Set `MAZE_LIVE_GOAL_TEST=1` alongside `MAZE_LIVE_TEST=1` to run continuously
+and require Unity to reach the goal and receive acknowledgement of its final
+outcome within 60 turns and 120 seconds.
 `MAZE_SCREENSHOT` optionally specifies an absolute PNG path for that test;
 graphics must be enabled for screenshot capture.
 
-See [the verification record](unity-verification.md) for actual test results and
-the screenshot captured from the real model integration check.
-The later [navigation fix](navigation-verification.md) demonstrates actual
-movement past the start and gives restart instructions for an already running
-backend. The model can still loop; reliable solving has not been demonstrated.
+See [Version 0.5 verification](v05-verification.md) for test results and demo
+limits. The [initial verification](unity-verification.md) and
+[navigation verification](navigation-verification.md) record Version 0.3.
 
 Unity API references: [UnityWebRequest](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/Networking.UnityWebRequest.html),
 [IMGUI input support](https://docs.unity3d.com/Packages/com.unity.inputsystem@1.19/manual/UISupport.html),

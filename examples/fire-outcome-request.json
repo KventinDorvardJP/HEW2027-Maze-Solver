@@ -1,0 +1,10 @@
+{
+  "session_id": "example-run-001",
+  "turn": 3,
+  "outcome": {
+    "success": true,
+    "status": "fire_reset",
+    "position": {"x": 1, "y": 1},
+    "reason": "fire"
+  }
+}

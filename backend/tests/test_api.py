@@ -11,19 +11,23 @@ from fastapi.testclient import TestClient
 
 from backend.app.errors import ApiError
 from backend.app.main import create_app
-from backend.app.ollama import OllamaClient, build_messages
+from backend.app.ollama import OllamaClient, build_prompt
 from backend.app.schemas import Position, adjacent_move_schema
 
-EXAMPLE = json.loads((Path(__file__).resolve().parents[2] / "examples/decide-request.json").read_text())
+V05_EXAMPLE = json.loads((Path(__file__).resolve().parents[2] / "examples/decide-request.json").read_text())
+EXAMPLE = {key: value for key, value in V05_EXAMPLE.items() if key != "maze_size"}
+EXAMPLE["goal"] = {"x": 8, "y": 8}
 
 
 class FakeOllama:
     def __init__(self, reply='{"action":"move","x":1,"y":2}'):
         self.reply = reply
         self.messages = []
+        self.requests = []
 
-    async def generate(self, messages, move_schema=None):
+    async def generate(self, messages, move_schema=None, *, explore=False):
         self.messages.append(copy.deepcopy(messages))
+        self.requests.append((move_schema, explore))
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -54,10 +58,11 @@ def test_health_and_successful_turn_history():
                                   {"x": 2, "y": 2, "tile": "floor"}]
         model.reply = '{"action":"move","x":1,"y":3}'
         assert client.post("/decide", json=next_request).status_code == 200
-        prompt = json.loads(model.messages[-1][1]["content"])
-        assert prompt["explored_history"][0]["outcome"] == report()["outcome"]
-        assert prompt["observation"] == next_request
-        assert "map" not in prompt
+        prompt = model.messages[-1][1]["content"]
+        assert "Start: (1, 1). Current: (1, 2)." in prompt
+        assert "Previous outcome: moved." in prompt
+        assert "Recent movement: (1, 1) -> (1, 2)" in prompt
+        assert 'USED ONCE passage: {"action":"move","x":1,"y":1}' in prompt
 
 
 def test_wall_attempt_is_returned_and_position_stays_unchanged():
@@ -134,9 +139,12 @@ def test_goal_outcome_and_new_session_reset():
     body = copy.deepcopy(EXAMPLE)
     body["goal"] = {"x": 1, "y": 2}
     body["nearby"][0]["tile"] = "goal"
-    app = create_app(FakeOllama())
+    model = FakeOllama()
+    app = create_app(model)
     with TestClient(app) as client:
         assert client.post("/decide", json=body).status_code == 200
+        assert 'GOAL passage: {"action":"move","x":1,"y":2}' in model.messages[-1][1]["content"]
+        assert model.requests[-1][1] is False
         assert client.post("/outcome", json=report()).status_code == 409
         assert client.post("/outcome", json=report(status="goal_reached")).status_code == 200
         assert client.post("/decide", json=body).status_code == 409
@@ -215,7 +223,7 @@ def test_concurrent_decision_is_rejected_and_health_still_responds():
     async def exercise():
         started, release = asyncio.Event(), asyncio.Event()
         class SlowModel:
-            async def generate(self, messages, move_schema=None):
+            async def generate(self, messages, move_schema=None, *, explore=False):
                 started.set()
                 await release.wait()
                 return '{"action":"move","x":1,"y":2}'
@@ -271,31 +279,204 @@ def test_prompt_keeps_old_tile_knowledge_but_omits_raw_response_noise():
         history.append({"observation": old, "raw_response": "RAW_NOT_FOR_PROMPT",
                         "requested_move": {"action": "move", "x": 2, "y": 1},
                         "outcome": report({"x": 1, "y": 1}, "blocked", False, "wall")["outcome"]})
-    messages = build_messages(EXAMPLE, history)
-    context = json.loads(messages[1]["content"])
-    assert context["walkable_neighbors"] == [{"x": 1, "y": 2, "visits": 0}]
-    assert {"x": 6, "y": 6, "tile": "wall", "visits": 0} in context["known_tiles"]
-    assert len(context["explored_history"]) == 8
-    assert context["explored_history"][0]["turn"] == 4
-    assert "RAW_NOT_FOR_PROMPT" not in messages[1]["content"]
-    supplied_tiles = {(n["x"], n["y"]) for record in history for n in record["observation"]["nearby"]}
-    supplied_tiles.update((n["x"], n["y"]) for n in EXAMPLE["nearby"])
-    assert {(n["x"], n["y"]) for n in context["known_tiles"]} == supplied_tiles
+    messages = build_prompt(EXAMPLE, history).messages
+    prompt = messages[1]["content"]
+    assert 'NEW passage: {"action":"move","x":1,"y":2}' in prompt
+    memory = next(line for line in prompt.splitlines() if line.startswith("Observed tile memory"))
+    assert set(memory.split(": ", 1)[1].split()) == {
+        "0,1#", "1,0#", "1,2.", "2,1#", "5,5#", "6,4.", "6,6#", "7,5.",
+    }
+    assert "RAW_NOT_FOR_PROMPT" not in prompt
 
 
-def test_prompt_counts_actual_entries_not_blocked_attempts():
-    history = [{"observation": EXAMPLE, "requested_move": {"action": "move", "x": 1, "y": 2},
-                "outcome": report()["outcome"], "raw_response": "unused"}]
-    context = json.loads(build_messages(EXAMPLE, history)[1]["content"])
-    assert context["walkable_neighbors"] == [{"x": 1, "y": 2, "visits": 1}]
+def test_prompt_distinguishes_an_unused_exit_from_returning_over_the_same_passage():
+    next_tile = {"x": 1, "y": 2}
+    current = copy.deepcopy(EXAMPLE)
+    current["nearby"][1]["tile"] = "floor"
+    history = [
+        {"observation": current, "outcome": report()["outcome"]},
+        {"observation": {**current, "position": next_tile, "nearby": []},
+         "outcome": report(current["start"])["outcome"]},
+    ]
+    blocked = report(current["start"], "blocked", False, "wall")["outcome"]
+    current["previous_outcome"] = blocked
+    history.append({"observation": current, "outcome": blocked})
+    navigation = build_prompt(current, history)
+    prompt = navigation.messages[1]["content"]
+    assert 'USED TWICE OR MORE passage: {"action":"move","x":1,"y":2}' in prompt
+    assert 'NEW passage: {"action":"move","x":2,"y":1}' in prompt
+    assert "Previous outcome: blocked (wall)." in prompt
+    assert "Recent movement: (1, 1) -> (1, 2) -> (1, 1)\n" in prompt
+    reordered = {**current, "nearby": list(reversed(current["nearby"]))}
+    assert build_prompt(reordered, history) == navigation
+    assert set(navigation.sampled_choices) == {(1, 2), (2, 1)}
+    regular = {**current, "previous_outcome": history[1]["outcome"]}
+    assert build_prompt(regular, history[:2]).sampled_choices == ()
+
+
+def test_unseen_goal_coordinates_do_not_change_the_model_prompt():
+    def prompt_for(goal):
+        old = {**EXAMPLE, "goal": goal}
+        blocked = report(old["start"], "blocked", False, "wall")["outcome"]
+        current = {**old, "turn": 1, "previous_outcome": blocked}
+        return build_prompt(current, [{"observation": old, "outcome": blocked}]).messages
+
+    eastern_goal = prompt_for({"x": 8, "y": 8})
+    western_goal = prompt_for({"x": 1, "y": 8})
+    assert eastern_goal == western_goal
+    assert "GOAL passage:" not in eastern_goal[1]["content"]
 
 
 def test_ollama_receives_the_current_position_constraints():
     async def exercise():
         schema = adjacent_move_schema(Position(x=1, y=1))
+        sent_options = []
         async def handler(request):
-            assert json.loads(request.content)["format"] == schema
+            payload = json.loads(request.content)
+            assert payload["format"] == schema
+            sent_options.append(payload["options"])
             return httpx.Response(200, json={"done": True, "message": {"content": "raw"}})
         async with httpx.AsyncClient(base_url="http://ollama", transport=httpx.MockTransport(handler)) as transport:
-            assert await OllamaClient(transport).generate([], schema) == "raw"
+            client = OllamaClient(transport)
+            assert await client.generate([], schema) == "raw"
+            assert await client.generate([], schema, explore=True) == "raw"
+        assert sent_options[0]["temperature"] == 0
+        assert sent_options[1]["temperature"] > 0
+        assert isinstance(sent_options[1]["seed"], int)
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("x,y,status", [(1, 2, 200), (2, 1, 200), (1, 0, 502)])
+def test_junction_samples_between_multiple_unused_walkable_passages(x, y, status):
+    body = copy.deepcopy(EXAMPLE)
+    body["nearby"][1]["tile"] = "floor"
+    model = FakeOllama(json.dumps({"action": "move", "x": x, "y": y}))
+    with TestClient(create_app(model)) as client:
+        result = client.post("/decide", json=body)
+    schema, explore = model.requests[0]
+    assert explore is True
+    points = {(entry["properties"]["x"]["const"], entry["properties"]["y"]["const"])
+              for entry in schema["oneOf"]}
+    assert points == {(1, 2), (2, 1)}
+    assert result.status_code == status
+    if status == 200:
+        assert result.json()["move"] == {"action": "move", "x": x, "y": y}
+    else:
+        assert result.json()["error"]["code"] == "invalid_model_output"
+
+
+def test_visible_goal_uses_regular_decision_even_at_a_junction():
+    body = copy.deepcopy(EXAMPLE)
+    body["goal"] = {"x": 1, "y": 2}
+    for tile, kind in zip(body["nearby"], ("goal", "floor", "floor", "wall")):
+        tile["tile"] = kind
+    prompt = build_prompt(body, [])
+    assert prompt.sampled_choices == ()
+    assert 'GOAL passage: {"action":"move","x":1,"y":2}' in prompt.messages[-1]["content"]
+
+
+def test_untried_special_tiles_are_indistinguishable_from_floor_for_llama():
+    body = copy.deepcopy(V05_EXAMPLE)
+    for tile, kind in zip(body["nearby"], ("pit", "fire", "teleport", "floor")):
+        tile["tile"] = kind
+    floor = {**body, "nearby": [{**n, "tile": "floor"} for n in body["nearby"]]}
+    hidden_prompt = build_prompt(body, [{"observation": body, "outcome": None}])
+    assert hidden_prompt == build_prompt(floor, [{"observation": floor, "outcome": None}])
+    assert set(hidden_prompt.sampled_choices) == {(1, 2), (2, 1), (1, 0), (0, 1)}
+
+
+def test_fire_is_revealed_per_tile_after_the_reported_reset():
+    body = copy.deepcopy(V05_EXAMPLE)
+    body["nearby"][0]["tile"] = "fire"
+    body["nearby"][1]["tile"] = "fire"
+    outcome = {"success": True, "status": "fire_reset", "position": body["start"], "reason": "fire"}
+    current = {**body, "turn": 1, "previous_outcome": outcome}
+    visit = {"observation": body, "requested_move": {"action": "move", "x": 1, "y": 2}, "outcome": outcome}
+    prompt = build_prompt(current, [visit]).messages[-1]["content"]
+    assert "Previous outcome: fire_reset (fire) after entering (1, 2), landed at (1, 1)" in prompt
+    assert "1,2F" in prompt and "2,1." in prompt
+    assert 'NEW passage: {"action":"move","x":2,"y":1}' in prompt
+
+
+def test_v05_effects_are_reported_and_exploration_survives_displacement():
+    start = (12, 12)
+    goal = (14, 14)
+    entry, landing = (11, 12), (3, 3)
+    tiles = {(13, 12): "pit", (12, 13): "fire", entry: "teleport", landing: "teleport",
+             (3, 2): "floor", start: "floor", goal: "goal"}
+
+    def point(p):
+        return {"x": p[0], "y": p[1]}
+
+    def observation(turn, position, previous):
+        x, y = position
+        neighbors = [(x, y + 1), (x + 1, y), (x, y - 1), (x - 1, y)]
+        return {"session_id": "effects", "turn": turn, "maze_size": 15,
+                "start": point(start), "goal": point(goal), "position": point(position),
+                "nearby": [{**point(p), "tile": tiles.get(p, "wall")} for p in neighbors],
+                "previous_outcome": previous}
+
+    model = FakeOllama()
+    app = create_app(model)
+    position, previous = start, None
+    scenarios = [
+        ((13, 12), "blocked", "pit", start),
+        ((12, 13), "fire_reset", "fire", start),
+        (entry, "teleported", "teleport", landing),
+        ((3, 2), "moved", None, (3, 2)),
+        (landing, "teleported", "teleport", entry),
+    ]
+    with TestClient(app) as client:
+        for turn, (target, status, reason, actual) in enumerate(scenarios):
+            model.reply = json.dumps({"action": "move", **point(target)})
+            response = client.post("/decide", json=observation(turn, position, previous))
+            assert response.status_code == 200, response.text
+            prompt = model.messages[-1][1]["content"]
+            if turn == 0:
+                assert 'NEW passage: {"action":"move","x":12,"y":13}' in prompt
+                assert "13,12." in prompt and "12,13." in prompt and "11,12." in prompt
+                assert "fire" not in prompt and "teleport" not in prompt and "pit" not in prompt
+            if turn == 1:
+                assert "13,12P" in prompt and "12,13." in prompt
+                assert "fire" not in prompt
+            if turn == 2:
+                assert "Previous outcome: fire_reset (fire) after entering (12, 13)" in prompt
+                assert "13,12P" in prompt and "12,13F" in prompt
+                assert "11,12." in prompt and "teleport" not in prompt
+            if turn == 3:
+                assert "Current: (3, 3)." in prompt
+                assert "Known teleport links: (3, 3) <-> (11, 12)" in prompt
+            outcome = {"success": status != "blocked", "status": status, "reason": reason,
+                       "position": point(actual)}
+            report_body = {"session_id": "effects", "turn": turn, "outcome": outcome}
+            if status in ("teleported", "fire_reset"):
+                wrong_position = (13, 12) if turn != 4 else (9, 9)
+                wrong = {**report_body, "outcome": {**outcome, "position": point(wrong_position)}}
+                assert client.post("/outcome", json=wrong).status_code == 409
+            assert client.post("/outcome", json=report_body).status_code == 200
+            position, previous = actual, outcome
+        session = app.state.sessions.sessions["effects"]
+        assert session.next_turn == len(scenarios)
+        assert session.position == point(entry)
+        assert len(session.history) == len(scenarios)
+        assert session.teleport_pairs == {entry: landing, landing: entry}
+        assert not session.finished
+
+
+def test_v05_border_is_valid_for_observation_but_not_for_a_move_outside_it():
+    body = {**V05_EXAMPLE, "start": {"x": 14, "y": 14}, "position": {"x": 14, "y": 14},
+            "nearby": [{"x": 14, "y": 15, "tile": "out_of_bounds"},
+                       {"x": 15, "y": 14, "tile": "out_of_bounds"},
+                       {"x": 14, "y": 13, "tile": "floor"},
+                       {"x": 13, "y": 14, "tile": "wall"}]}
+    model = FakeOllama('{"action":"move","x":15,"y":14}')
+    with TestClient(create_app(model)) as client:
+        assert client.post("/decide", json={**body, "maze_size": 10}).status_code == 422
+        response = client.post("/decide", json=body)
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "invalid_model_output"
+    schema, explore = model.requests[0]
+    assert not explore
+    points = {(item["properties"]["x"]["const"], item["properties"]["y"]["const"])
+              for item in schema["oneOf"]}
+    assert points == {(13, 14), (14, 13)}

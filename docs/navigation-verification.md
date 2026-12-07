@@ -1,5 +1,8 @@
 # Version 0.3 navigation fix - 2026-10-27
 
+For the later fix to early backtracking loops, see the
+[2026-11-24 update](#2026-11-24-update).
+
 ## Problem and acceptance
 
 The user observed repeated wall attempts from `(1,1)`, followed by an invalid
@@ -79,3 +82,66 @@ longer run still looped and tried walls. Real model goal completion remains
 unverified. There is no automatic retry, pathfinding fallback, or hidden-map
 prompt. Invalid model replies remain visible errors. The original standalone
 Windows build and team-review limitations still apply.
+
+## 2026-11-24 update
+
+The Version 0.3 acceptance check for this update is a complete live Llama run
+in Unity, with the final `goal_reached` outcome acknowledged by Python. The
+baseline prompt reached only six distinct tiles beyond the start in 50 turns
+on the fixed maze fixture and repeatedly crossed the same early passage.
+
+The updated prompt labels adjacent walkable passages as `NEW`, `USED ONCE`,
+`USED TWICE OR MORE`, or `GOAL`. The counts come from successful outcomes in
+either direction. The prompt includes the previously observed tiles, a short
+movement trail, and the previous outcome. Llama receives the same coordinate
+output schema and chooses each move. Unity continues to validate each request.
+
+All 39 backend tests passed. The updated prompt reached `(8,8)` in 18 turns
+in the fixed maze fixture using real `llama3.2:3b` outputs. The fixture supplies
+local observations and applies the returned moves for this comparison.
+
+All 10 PlayMode tests passed in Unity 6000.3.26f1. The full live test loaded
+`SampleScene`, used Run with `MAZE_LIVE_GOAL_TEST=1`, reached `(8,8)` in 18 turns,
+and confirmed that Python acknowledged `goal_reached`. The test used an
+isolated project copy and a backend on port 8001. A separate Windows player
+build was outside this verification.
+
+![Unity after the model reaches the goal in 18 turns](images/unity-goal.png)
+
+Restart the Python backend and click **Reset** followed by **Run** in Unity to
+use the updated prompt. Completion on another run can vary with model behavior.
+
+### Discovering the goal through local observations
+
+The backend now uses the fixed goal coordinate for validation and reveals the
+goal to Llama only when Unity observes it as an adjacent tile. The regression
+checks confirm that changing an unseen goal leaves the model prompt identical
+and that an adjacent goal is labeled `GOAL`. All 40 backend tests passed.
+
+In a fresh run using `llama3.2:3b` and the fixed maze fixture, the model chose
+the same 18 moves as the run with the goal coordinate in the prompt. The game
+protocol is the same. The hidden-goal comparison used the fixture. The Unity
+PlayMode run above predates this prompt change.
+
+### Varying the route at junctions
+
+The acceptance check for route variety is that fresh sessions with real
+`llama3.2:3b` output can follow different routes while still finishing the
+fixed maze. When the goal is out of sight, Llama samples among two or more
+unused walkable passages. After a wall attempt, it can sample from multiple
+observed walkable passages. Each sampled turn sends a fresh seed to Ollama.
+Llama still picks the coordinate and Unity still resolves the attempt.
+
+All 44 backend tests passed. They cover both junction choices, rejection of
+unoffered replies, wall recovery, and the regular decision path when the
+goal is visible. No Unity runtime code changed in this update.
+
+Eight fresh sessions on the fixed maze fixture all finished and produced four
+distinct routes, taking 18 to 50 turns. All eight took the same first branch,
+with the first differences appearing later in the maze. In a separate trial
+with the first Ollama seed fixed at `0`, Llama chose the other first branch,
+recovered after one blocked wall attempt, and finished in 25 turns. These
+checks used real Ollama replies and a fixture that applied the fixed Unity
+maze rules. A live Unity run with sampled choices remains unverified. Fresh
+seeds make different routes possible, with no guarantee of a new route on
+every reset.

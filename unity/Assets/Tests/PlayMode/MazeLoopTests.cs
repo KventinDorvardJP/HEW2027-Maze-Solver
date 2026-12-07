@@ -187,15 +187,12 @@ public sealed class MazeLoopTests
     {
         // Fixture positioning only. No test route exists in the game assembly.
         foreach (var p in new[] {
-            new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2),
-            new Vector2Int(3,3), new Vector2Int(3,4), new Vector2Int(2,4),
-            new Vector2Int(1,4), new Vector2Int(1,5), new Vector2Int(1,6),
-            new Vector2Int(1,7), new Vector2Int(1,8), new Vector2Int(2,8),
-            new Vector2Int(3,8), new Vector2Int(3,7), new Vector2Int(3,6),
-            new Vector2Int(4,6), new Vector2Int(5,6), new Vector2Int(5,7),
-            new Vector2Int(5,8), new Vector2Int(6,8), new Vector2Int(7,8)
+            new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2), new Vector2Int(3,1),
+            new Vector2Int(4,1), new Vector2Int(5,1), new Vector2Int(5,2),
+            new Vector2Int(11,10), new Vector2Int(12,10), new Vector2Int(13,10),
+            new Vector2Int(13,11), new Vector2Int(13,12)
         }) Assert.IsTrue((bool)game.Board.Apply(p)["success"]);
-        var transport = new FakeTransport { X = 8, Y = 8 };
+        var transport = new FakeTransport { X = MazeBoard.Goal.x, Y = MazeBoard.Goal.y };
         game.Transport = transport;
         game.ToggleRun();
         yield return Idle();
@@ -205,6 +202,36 @@ public sealed class MazeLoopTests
         game.StepOnce();
         Assert.AreEqual(2, transport.Paths.Count);
         Assert.IsTrue(game.Status.Contains("Goal reached"));
+    }
+
+    [UnityTest]
+    public IEnumerator SpecialTilesKeepTheSessionAndNextTurnUsesActualPosition()
+    {
+        var transport = new FakeTransport();
+        game.Transport = transport;
+        string session = game.SessionId;
+        var moves = new[] {
+            new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(2,3),
+            new Vector2Int(3,2), new Vector2Int(4,2),
+            new Vector2Int(1,2), new Vector2Int(2,2), new Vector2Int(3,2), new Vector2Int(3,1),
+            new Vector2Int(4,1), new Vector2Int(5,1), new Vector2Int(5,2), new Vector2Int(11,10)
+        };
+        foreach (var move in moves)
+        {
+            transport.X = move.x;
+            transport.Y = move.y;
+            game.StepOnce();
+            yield return Idle();
+            Assert.IsFalse(game.Failed, game.Status);
+            Assert.AreEqual(session, game.SessionId);
+        }
+        Assert.AreEqual("pit", (string)transport.Requests[5]["outcome"]["reason"]);
+        Assert.AreEqual("fire_reset", (string)transport.Requests[9]["outcome"]["status"]);
+        Assert.IsTrue(JToken.DeepEquals(MazeBoard.Point(MazeBoard.Start), transport.Requests[10]["position"]));
+        Assert.AreEqual("teleported", (string)transport.Requests[24]["previous_outcome"]["status"]);
+        Assert.IsTrue(JToken.DeepEquals(MazeBoard.Point(new Vector2Int(10,10)), transport.Requests[24]["position"]));
+        Assert.AreEqual(moves.Length, game.Turn);
+        Assert.AreEqual(new Vector2Int(11, 10), game.Board.Position);
     }
 
     [UnityTest]
@@ -222,17 +249,32 @@ public sealed class MazeLoopTests
         game.CheckHealth();
         yield return Idle(15);
         Assert.IsFalse(game.Failed, game.Status);
-        var visited = new HashSet<Vector2Int> { game.Board.Position };
-        for (int step = 0; step < 3; ++step)
+        if (Environment.GetEnvironmentVariable("MAZE_LIVE_GOAL_TEST") == "1")
         {
-            game.StepOnce();
-            yield return Idle(90);
+            game.ToggleRun();
+            float deadline = Time.realtimeSinceStartup + 120;
+            while (game.Busy && game.Turn < 60 && Time.realtimeSinceStartup < deadline)
+                yield return null;
             Assert.IsFalse(game.Failed, game.Status);
-            Assert.AreEqual(step + 1, game.Turn);
-            visited.Add(game.Board.Position);
-            Debug.Log("LIVE UNITY PROGRESS: " + game.Status);
+            Assert.IsTrue(game.Board.AtGoal && !game.Busy && !game.Running,
+                $"Expected goal and a completed run at turn {game.Turn}, position {game.Board.Position}.");
+            Assert.AreEqual("Goal reached. Final outcome recorded!", game.Status);
+            Debug.Log($"LIVE UNITY GOAL: {game.Board.Position} in {game.Turn} acknowledged turns.");
         }
-        Assert.GreaterOrEqual(visited.Count, 3, "Real model must demonstrate movement, not just blocked requests.");
+        else
+        {
+            var visited = new HashSet<Vector2Int> { game.Board.Position };
+            for (int step = 0; step < 3; ++step)
+            {
+                game.StepOnce();
+                yield return Idle(90);
+                Assert.IsFalse(game.Failed, game.Status);
+                Assert.AreEqual(step + 1, game.Turn);
+                visited.Add(game.Board.Position);
+                Debug.Log("LIVE UNITY PROGRESS: " + game.Status);
+            }
+            Assert.GreaterOrEqual(visited.Count, 3, "Real model must demonstrate movement, not just blocked requests.");
+        }
         Assert.IsTrue(game.Log.Exists(line => line.Contains("REQUEST")));
         Assert.IsTrue(game.Log.Exists(line => line.Contains("OUTCOME")));
         Debug.Log("LIVE UNITY/BACKEND/OLLAMA: " + game.Status);
