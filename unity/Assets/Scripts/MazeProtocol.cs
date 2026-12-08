@@ -12,6 +12,7 @@ namespace MazeSolver
         {
             return new JObject {
                 ["session_id"] = session, ["turn"] = turn,
+                ["maze_size"] = MazeBoard.Size,
                 ["start"] = MazeBoard.Point(MazeBoard.Start), ["goal"] = MazeBoard.Point(MazeBoard.Goal),
                 ["position"] = MazeBoard.Point(board.Position), ["nearby"] = board.Observe(),
                 ["previous_outcome"] = previous == null ? JValue.CreateNull() : previous.DeepClone()

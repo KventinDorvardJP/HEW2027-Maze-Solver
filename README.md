@@ -2,9 +2,9 @@
 
 **Team:** IA12A-03  
 **Target platform:** Windows PC  
-**Current target:** Version 0.3 (first working prototype)
+**Current target:** Version 0.5 (extended prototype)
 
-A 2D maze simulation in which a **local large language model (LLM)** tries to reach the goal by choosing one neighboring tile at a time. The LLM receives only its position, the goal, nearby observations, and feedback from its previous move; it does not receive the entire hidden maze.
+A 2D maze simulation in which a **local large language model (LLM)** tries to reach the goal by choosing one neighboring tile at a time. The LLM sees its position, nearby tiles, and exploration history. It discovers the goal when it becomes a neighboring tile and learns pits, fire, and teleports by trying them.
 
 **Unity is authoritative:** the LLM requests a move, but Unity decides whether the move is valid, updates the game state, and reports the actual result.
 
@@ -153,7 +153,9 @@ See [the Unity demo guide](docs/unity-demo.md) for controls and test instruction
 ## How a navigation turn works
 
 1. **Unity** sends the current position, goal, nearby tiles, and previous outcome to **Python**.
-2. **Python** builds a prompt and asks **Ollama** for the next attempted move.
+2. **Python** builds a prompt from the local observations and history, then asks
+   **Ollama** for the next attempted move. The global goal coordinate stays in
+   the Unity–Python request for validation.
 3. **Python** validates the model response and returns the requested coordinate to Unity.
 4. **Unity** checks that the request moves exactly one tile up, down, left, or right and applies collision rules.
 5. **Unity** logs the actual outcome and sends it to `POST /outcome`, including
@@ -176,7 +178,7 @@ The complete Unity–Python request/response schema and failure format belong in
 
 ## Milestones and scope
 
-### Version 0.3 — First working prototype (**current target**)
+### Version 0.3 — First working prototype
 
 - Fixed **10 × 10** maze with fixed start and goal.
 - **Walls only**; blocked movement leaves the position unchanged.
@@ -185,11 +187,12 @@ The complete Unity–Python request/response schema and failure format belong in
 - Reset, goal detection, and clear error handling.
 - Completion does **not** require the LLM to solve every run.
 
-### Version 0.5 — Extended prototype (**later**)
+### Version 0.5 — Extended prototype (**current target**)
 
 - Fixed **15 × 15** maze.
 - Add **pits** (impassable), **fire** (resets to start), and **linked teleports**.
-- Preserve decision history after resets and teleports.
+- Preserve decision history after fire resets and teleports. The Reset button
+  starts a fresh session.
 
 ### Version 1.0 — Original requirements (**later**)
 
@@ -212,31 +215,20 @@ Avoid editing the same Unity scene in different branches at the same time. Coord
 
 ## Testing and current status
 
-**Implemented for Version 0.3:** Python `/health`, `/decide`, and `/outcome`;
-strict request/model validation; asynchronous local Ollama calls; per-session
-history; error responses; console logging; automated backend tests; and a manual
-real-model smoke-check script. Unity now has a fixed 10 x 10 maze, an agent,
-Step/Run/Pause/Reset controls, goal detection, a scrollable decision/outcome log,
-and a coroutine HTTP client. The implementation follows the protocol draft;
-team approval of that document remains a separate review step.
+**Implemented for Version 0.5:** the fixed 15 × 15 maze, pit blocking, fire
+resets, and bidirectional teleports. Unity reports the actual landing tile and
+the backend preserves exploration history. The controls, logging, validation,
+and local Ollama decision loop carry forward from Version 0.3. Older API
+clients can still send 10 × 10 observations without `maze_size`.
 
-**Remaining:** Review the protocol with the team and perform the manual demo
-checks on teammates' machines. Version 0.5/1.0 features are not implemented.
-The model can request walls or fail to solve the maze; the game reports actual
-outcomes and never substitutes a pathfinding algorithm.
+**Remaining:** Team protocol review and demo checks on teammates' computers.
+The model can still make blocked attempts or take a long route.
 
 See [the backend verification record](docs/backend-verification.md) for commands,
 actual results, tested Python version, and limitations.
-The [Unity verification record](docs/unity-verification.md) contains the rendered
-screenshot and results: 17 EditMode tests and 10 PlayMode tests passed, including
-a real Unity/Python/Ollama turn with an acknowledged blocked outcome. Goal
-completion was tested with test-only inputs; the live model was not shown to
-finish the maze. No standalone Windows build was tested.
-The later [navigation verification](docs/navigation-verification.md) records
-39 passing backend tests and 10 passing Unity PlayMode tests with three actual
-model-driven moves, ending at `(3,2)`. The first prompt repeatedly requested a
-wall; the updated prompt/memory and adjacent-coordinate output schema demonstrate
-movement beyond the start. Longer runs can still loop or hit walls.
+The [Version 0.5 verification record](docs/v05-verification.md) covers the
+extended maze and live results. Earlier navigation tuning is recorded in the
+[Version 0.3 navigation record](docs/navigation-verification.md#2026-11-24-update).
 
 Recommended first smoke tests:
 
@@ -245,7 +237,7 @@ Recommended first smoke tests:
 - Unity can call the Python endpoint without freezing.
 - Backend calls the actual Ollama model and validates its JSON response.
 - Unity rejects invalid moves and reports the true outcome.
-- A full Version 0.3 run logs observations, decisions, and outcomes.
+- A Version 0.5 run logs blocked pits, fire resets, and teleport landings.
 
 ## Project documents
 

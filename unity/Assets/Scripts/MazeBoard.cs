@@ -7,22 +7,31 @@ namespace MazeSolver
     // Map data and movement only. This class never chooses a move.
     public sealed class MazeBoard
     {
-        public const int Size = 10;
+        public const int Size = 15;
         public static readonly Vector2Int Start = new Vector2Int(1, 1);
-        public static readonly Vector2Int Goal = new Vector2Int(8, 8);
+        public static readonly Vector2Int Goal = new Vector2Int(13, 13);
+        private static readonly (string Label, Vector2Int First, Vector2Int Second)[] TeleportPairs = {
+            ("A", new Vector2Int(5, 2), new Vector2Int(10, 10)),
+            ("B", new Vector2Int(7, 11), new Vector2Int(8, 10))
+        };
 
-        // Human-readable rows run from top (y=9) to bottom (y=0).
+        // Rows run from top (y=14) to bottom (y=0).
         private static readonly string[] Rows = {
-            "##########",
-            "#...#...G#",
-            "#.#.#.##.#",
-            "#.#...#..#",
-            "#.###.#.##",
-            "#...#....#",
-            "###.####.#",
-            "#...#....#",
-            "#S#...##.#",
-            "##########"
+            "###############",
+            "#.......#....G#",
+            "#.#####.#.###.#",
+            "#...#...#...#.#",
+            "###.#.##......#",
+            "#######..####.#",
+            "#...#....#....#",
+            "#.#.#.##.#.##.#",
+            "#.#...#..#..#.#",
+            "#.###.#.###.#.#",
+            "#...#....#..#.#",
+            "##P.####.#.##.#",
+            "#...F.........#",
+            "#S#...##.###..#",
+            "###############"
         };
 
         public Vector2Int Position { get; private set; } = Start;
@@ -31,11 +40,30 @@ namespace MazeSolver
         public static bool InBounds(Vector2Int p) => p.x >= 0 && p.x < Size && p.y >= 0 && p.y < Size;
         public static bool IsAdjacent(Vector2Int a, Vector2Int b) => Math.Abs((long)a.x - b.x) + Math.Abs((long)a.y - b.y) == 1;
 
+        private static (string Label, Vector2Int Destination)? FindTeleport(Vector2Int position)
+        {
+            foreach (var pair in TeleportPairs)
+            {
+                if (position == pair.First) return (pair.Label, pair.Second);
+                if (position == pair.Second) return (pair.Label, pair.First);
+            }
+            return null;
+        }
+
+        public static string TeleportLabel(Vector2Int position) => FindTeleport(position)?.Label;
+
         public static string Tile(Vector2Int p)
         {
             if (!InBounds(p)) return "out_of_bounds";
-            if (Rows[Size - 1 - p.y][p.x] == '#') return "wall";
-            return p == Goal ? "goal" : "floor";
+            if (FindTeleport(p).HasValue) return "teleport";
+            return Rows[Size - 1 - p.y][p.x] switch
+            {
+                '#' => "wall",
+                'P' => "pit",
+                'F' => "fire",
+                'G' => "goal",
+                _ => "floor"
+            };
         }
 
         public void Reset() => Position = Start;
@@ -56,14 +84,30 @@ namespace MazeSolver
             string reason = null;
             string status;
             bool success = false;
+            string tile = Tile(destination);
             if (!InBounds(destination)) { status = "invalid_move"; reason = "out_of_bounds"; }
             else if (!IsAdjacent(Position, destination)) { status = "invalid_move"; reason = "not_adjacent"; }
-            else if (Tile(destination) == "wall") { status = "blocked"; reason = "wall"; }
+            else if (tile == "wall" || tile == "pit") { status = "blocked"; reason = tile; }
             else
             {
-                Position = destination;
                 success = true;
-                status = AtGoal ? "goal_reached" : "moved";
+                switch (tile)
+                {
+                    case "fire":
+                        Position = Start;
+                        status = "fire_reset";
+                        reason = "fire";
+                        break;
+                    case "teleport":
+                        Position = FindTeleport(destination).Value.Destination;
+                        status = "teleported";
+                        reason = "teleport";
+                        break;
+                    default:
+                        Position = destination;
+                        status = AtGoal ? "goal_reached" : "moved";
+                        break;
+                }
             }
             return new JObject {
                 ["success"] = success, ["status"] = status,

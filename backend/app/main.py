@@ -22,7 +22,7 @@ def create_app(ollama=None):
                 app.state.ollama = OllamaClient(client)
             yield
 
-    app = FastAPI(title="HEW2027 Maze Solver", version="0.3", lifespan=lifespan)
+    app = FastAPI(title="HEW2027 Maze Solver", version="0.5", lifespan=lifespan)
     app.state.sessions = SessionStore()
     app.state.ollama = ollama
 

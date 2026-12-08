@@ -1,8 +1,9 @@
 {
   "session_id": "manual-example-001",
   "turn": 0,
+  "maze_size": 15,
   "start": {"x": 1, "y": 1},
-  "goal": {"x": 8, "y": 8},
+  "goal": {"x": 13, "y": 13},
   "position": {"x": 1, "y": 1},
   "nearby": [
     {"x": 1, "y": 2, "tile": "floor"},

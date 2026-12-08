@@ -1,0 +1,10 @@
+{
+  "session_id": "example-run-001",
+  "turn": 6,
+  "outcome": {
+    "success": true,
+    "status": "teleported",
+    "position": {"x": 10, "y": 10},
+    "reason": "teleport"
+  }
+}
